@@ -217,8 +217,11 @@ func (a *app) runAuditOnly(ctx context.Context, cfg *config.Config, backend *wra
 	}
 
 	u := ui.New(a.in, a.out)
+	u.Verbose = cmd.Verbose
 	u.RenderTable(items, nil)
-	u.RenderFindings(items)
+	if u.Verbose {
+		u.RenderFindings(items)
+	}
 
 	for _, it := range items {
 		if it.Verdict == ui.VerdictDangerous || it.Error != "" {
@@ -327,10 +330,13 @@ func (a *app) auditAndInstall(ctx context.Context, cfg *config.Config, backend *
 	}
 
 	u := ui.New(a.in, a.out)
+	u.Verbose = cmd.Verbose
 
 	if canAutoApprove(cfg.AutoApproveSafe, items) {
 		u.RenderTable(items, nil)
-		u.RenderFindings(items)
+		if u.Verbose {
+			u.RenderFindings(items)
+		}
 		fmt.Fprintln(a.out, ":: All packages SAFE with no static warnings — auto-approving.")
 		code, err := backend.InstallApproved(ctx, cmd.BackendArgs, nil)
 		if err != nil {
@@ -598,6 +604,7 @@ USAGE:
   nay help                         Show this help message
 
 OVERRIDE FLAGS:
+  -v, --verbose                    Show static and LLM analysis output by default
   --force-audit                    Bypass commit-SHA audit cache and re-audit fresh
   --no-audit                       Skip auditing and pass directly through to yay/paru
   --model <name>                   Override configured LLM model for this run

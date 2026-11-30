@@ -79,9 +79,120 @@ func TestUI_ProceedSkipsDangerousByDefault(t *testing.T) {
 		t.Error("expected no ANSI codes when NoColor=true")
 	}
 	for _, want := range []string{
+		"1", "ripgrep-git", "SAFE (cached)",
+		"2", "visual-studio-bin", "WARN",
+		"3", "helper-patch-bin", "DANGEROUS [SKIP]",
+		"[a]nalysis <pkg>",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("output missing %q:\n%s", want, text)
+		}
+	}
+	// Analysis output should be hidden by default when Verbose=false.
+	for _, hidden := range []string{
+		"[ok] ripgrep-git (SAFE):",
+		"Clean Rust build from official repo.",
+		"[!] helper-patch-bin (DANGEROUS):",
+	} {
+		if strings.Contains(text, hidden) {
+			t.Errorf("non-verbose output should not contain %q:\n%s", hidden, text)
+		}
+	}
+}
+
+func TestUI_VerboseShowsFindingsByDefault(t *testing.T) {
+	var out bytes.Buffer
+	u := &UI{
+		In:      strings.NewReader("p\n"),
+		Out:     &out,
+		NoColor: true,
+		Verbose: true,
+	}
+
+	dec, err := u.Prompt(sampleItems())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !dec.Proceed {
+		t.Fatal("expected Proceed=true")
+	}
+
+	text := out.String()
+	for _, want := range []string{
 		"ripgrep-git", "SAFE (cached)", "[ok] ripgrep-git (SAFE):", "Clean Rust build from official repo.",
 		"visual-studio-bin", "WARN", "[?] visual-studio-bin (WARN):",
 		"helper-patch-bin", "DANGEROUS [SKIP]", "[!] helper-patch-bin (DANGEROUS):", "curl piped to sh",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("output missing %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "[a]nalysis <pkg>") {
+		t.Errorf("verbose prompt should not show [a]nalysis <pkg>:\n%s", text)
+	}
+}
+
+func TestUI_AnalysisAndSkipByNumberAndName(t *testing.T) {
+	var out bytes.Buffer
+	u := &UI{
+		In:      strings.NewReader("a 2\nanalysis ripgrep-git\ns 2\ni 3\np\n"),
+		Out:     &out,
+		NoColor: true,
+	}
+
+	dec, err := u.Prompt(sampleItems())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !dec.Proceed {
+		t.Fatal("expected Proceed=true")
+	}
+	wantApproved := []string{"ripgrep-git"}
+	wantSkipped := []string{"visual-studio-bin", "helper-patch-bin"}
+	if !reflect.DeepEqual(dec.Approved, wantApproved) {
+		t.Errorf("Approved = %v, want %v", dec.Approved, wantApproved)
+	}
+	if !reflect.DeepEqual(dec.Skipped, wantSkipped) {
+		t.Errorf("Skipped = %v, want %v", dec.Skipped, wantSkipped)
+	}
+
+	text := out.String()
+	for _, want := range []string{
+		"[?] visual-studio-bin (WARN):",
+		"Official Microsoft binary with .install hook.",
+		"[ok] ripgrep-git (SAFE):",
+		"Clean Rust build from official repo.",
+		"Marked visual-studio-bin as SKIPPED.",
+		"Clearly malicious payload.",
+		"GIT DIFF:",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("output missing %q:\n%s", want, text)
+		}
+	}
+}
+
+func TestUI_AnalysisNoArgShowsAll(t *testing.T) {
+	var out bytes.Buffer
+	u := &UI{
+		In:      strings.NewReader("a\nq\n"),
+		Out:     &out,
+		NoColor: true,
+	}
+
+	dec, err := u.Prompt(sampleItems())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if dec.Proceed {
+		t.Fatal("expected Proceed=false")
+	}
+
+	text := out.String()
+	for _, want := range []string{
+		"[ok] ripgrep-git (SAFE):",
+		"[?] visual-studio-bin (WARN):",
+		"[!] helper-patch-bin (DANGEROUS):",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("output missing %q:\n%s", want, text)
@@ -125,7 +236,7 @@ func TestUI_AllRequiresConfirmationForDangerous(t *testing.T) {
 	t.Run("declined then quit", func(t *testing.T) {
 		var out bytes.Buffer
 		u := &UI{
-			In:      strings.NewReader("a\nno\nq\n"),
+			In:      strings.NewReader("all\nno\nq\n"),
 			Out:     &out,
 			NoColor: true,
 		}
@@ -144,7 +255,7 @@ func TestUI_AllRequiresConfirmationForDangerous(t *testing.T) {
 	t.Run("confirmed yes", func(t *testing.T) {
 		var out bytes.Buffer
 		u := &UI{
-			In:      strings.NewReader("a\nyes\n"),
+			In:      strings.NewReader("all\nyes\n"),
 			Out:     &out,
 			NoColor: true,
 		}

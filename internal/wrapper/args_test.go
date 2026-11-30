@@ -135,6 +135,7 @@ func TestParseArgs_WrapperModes(t *testing.T) {
 		wantBackendArgs []string
 		wantForce       bool
 		wantNoAudit     bool
+		wantVerbose     bool
 		wantModel       string
 		wantBackend     string
 	}{
@@ -143,6 +144,35 @@ func TestParseArgs_WrapperModes(t *testing.T) {
 			args:            nil,
 			wantMode:        ModeUpgrade,
 			wantBackendArgs: nil,
+		},
+		{
+			name:            "nay -v is verbose upgrade",
+			args:            []string{"-v"},
+			wantMode:        ModeUpgrade,
+			wantVerbose:     true,
+			wantBackendArgs: nil,
+		},
+		{
+			name:            "nay --verbose is verbose upgrade",
+			args:            []string{"--verbose"},
+			wantMode:        ModeUpgrade,
+			wantVerbose:     true,
+			wantBackendArgs: nil,
+		},
+		{
+			name:            "nay -S with -v strips -v from backend args",
+			args:            []string{"-v", "-S", "spotify"},
+			wantMode:        ModeInstall,
+			wantVerbose:     true,
+			wantTargets:     []string{"spotify"},
+			wantBackendArgs: []string{"-S", "spotify"},
+		},
+		{
+			name:            "nay -Syu --verbose strips --verbose from backend args",
+			args:            []string{"-Syu", "--verbose"},
+			wantMode:        ModeUpgrade,
+			wantVerbose:     true,
+			wantBackendArgs: []string{"-Syu"},
 		},
 		{
 			name:            "bare nay with --no-audit is passthrough",
@@ -283,6 +313,9 @@ func TestParseArgs_WrapperModes(t *testing.T) {
 			}
 			if cmd.NoAudit != tc.wantNoAudit {
 				t.Errorf("NoAudit = %v, want %v", cmd.NoAudit, tc.wantNoAudit)
+			}
+			if cmd.Verbose != tc.wantVerbose {
+				t.Errorf("Verbose = %v, want %v", cmd.Verbose, tc.wantVerbose)
 			}
 			if cmd.Model != tc.wantModel {
 				t.Errorf("Model = %q, want %q", cmd.Model, tc.wantModel)

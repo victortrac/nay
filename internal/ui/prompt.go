@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -62,6 +63,7 @@ type UI struct {
 	In      io.Reader
 	Out     io.Writer
 	NoColor bool
+	Verbose bool
 }
 
 // New creates a UI reading from in and writing to out, respecting NO_COLOR.
@@ -75,13 +77,15 @@ func New(in io.Reader, out io.Writer) *UI {
 }
 
 const (
-	ansiReset  = "\033[0m"
-	ansiBold   = "\033[1m"
-	ansiDim    = "\033[2m"
-	ansiRed    = "\033[31m"
-	ansiGreen  = "\033[32m"
-	ansiYellow = "\033[33m"
-	ansiCyan   = "\033[36m"
+	ansiReset   = "\033[0m"
+	ansiBold    = "\033[1m"
+	ansiDim     = "\033[2m"
+	ansiRed     = "\033[31m"
+	ansiGreen   = "\033[32m"
+	ansiYellow  = "\033[33m"
+	ansiBlue    = "\033[34m"
+	ansiMagenta = "\033[35m"
+	ansiCyan    = "\033[36m"
 )
 
 func (u *UI) color(code, text string) string {
@@ -117,12 +121,14 @@ func (u *UI) RenderTable(items []AuditItem, skipped map[string]bool) {
 		return
 	}
 
+	numW := len("#")
 	pkgW := len("PACKAGE")
 	verW := len("VERSION")
 	comW := len("COMMIT")
 	flgW := len("STATIC FLAGS")
 
 	type row struct {
+		num     string
 		pkg     string
 		ver     string
 		commit  string
@@ -131,7 +137,7 @@ func (u *UI) RenderTable(items []AuditItem, skipped map[string]bool) {
 	}
 
 	rows := make([]row, 0, len(items))
-	for _, it := range items {
+	for i, it := range items {
 		shortSHA := it.CommitSHA
 		if len(shortSHA) > 7 {
 			shortSHA = shortSHA[:7]
@@ -152,11 +158,15 @@ func (u *UI) RenderTable(items []AuditItem, skipped map[string]bool) {
 
 		isSkipped := skipped != nil && skipped[it.PackageName]
 		r := row{
+			num:     strconv.Itoa(i + 1),
 			pkg:     it.PackageName,
 			ver:     ver,
 			commit:  shortSHA,
 			flags:   flags,
 			verdict: u.formatVerdict(it.Verdict, it.Cached, isSkipped),
+		}
+		if len(r.num) > numW {
+			numW = len(r.num)
 		}
 		if len(r.pkg) > pkgW {
 			pkgW = len(r.pkg)
@@ -174,15 +184,15 @@ func (u *UI) RenderTable(items []AuditItem, skipped map[string]bool) {
 	}
 
 	fmt.Fprintln(u.Out)
-	header := fmt.Sprintf("  %-*s  %-*s  %-*s  %-*s  %s",
-		pkgW, "PACKAGE", verW, "VERSION", comW, "COMMIT", flgW, "STATIC FLAGS", "VERDICT")
+	header := fmt.Sprintf("  %*s  %-*s  %-*s  %-*s  %-*s  %s",
+		numW, "#", pkgW, "PACKAGE", verW, "VERSION", comW, "COMMIT", flgW, "STATIC FLAGS", "VERDICT")
 	fmt.Fprintln(u.Out, u.color(ansiBold, header))
-	ruleLen := pkgW + verW + comW + flgW + 20
+	ruleLen := numW + 2 + pkgW + verW + comW + flgW + 20
 	fmt.Fprintf(u.Out, "  %s\n", strings.Repeat("─", ruleLen))
 
 	for _, r := range rows {
-		fmt.Fprintf(u.Out, "  %-*s  %-*s  %-*s  %-*s  %s\n",
-			pkgW, r.pkg, verW, r.ver, comW, r.commit, flgW, r.flags, r.verdict)
+		fmt.Fprintf(u.Out, "  %*s  %-*s  %-*s  %-*s  %-*s  %s\n",
+			numW, r.num, pkgW, r.pkg, verW, r.ver, comW, r.commit, flgW, r.flags, r.verdict)
 	}
 	fmt.Fprintln(u.Out)
 }
@@ -280,7 +290,7 @@ func (u *UI) RenderInspect(it AuditItem) {
 	}
 
 	if strings.TrimSpace(it.Diff) != "" {
-		fmt.Fprintf(u.Out, "\n%s\n%s\n", u.color(ansiBold, "GIT DIFF:"), it.Diff)
+		fmt.Fprintf(u.Out, "\n%s\n%s\n", u.color(ansiBold, "GIT DIFF:"), u.highlightDiff(it.Diff))
 	}
 
 	if len(it.Files) > 0 {
@@ -290,7 +300,8 @@ func (u *UI) RenderInspect(it AuditItem) {
 			if f.Truncated {
 				note = " (truncated)"
 			}
-			fmt.Fprintf(u.Out, "--- %s%s ---\n%s\n", f.Path, note, f.Content)
+			header := fmt.Sprintf("--- %s%s ---", f.Path, note)
+			fmt.Fprintf(u.Out, "%s\n%s\n", u.color(ansiCyan+ansiBold, header), u.highlightFile(f.Path, f.Content))
 		}
 	}
 	fmt.Fprintln(u.Out)
@@ -309,7 +320,9 @@ func (u *UI) Prompt(items []AuditItem) (Decision, error) {
 	}
 
 	u.RenderTable(items, skipped)
-	u.RenderFindings(items)
+	if u.Verbose {
+		u.RenderFindings(items)
+	}
 
 	scanner := bufio.NewScanner(u.In)
 	for {
@@ -337,7 +350,7 @@ func (u *UI) Prompt(items []AuditItem) (Decision, error) {
 		case "p", "proceed":
 			approved, sk := partitionPackages(items, skipped)
 			if len(approved) == 0 {
-				fmt.Fprintln(u.Out, u.color(ansiYellow, "All packages are currently skipped. Use [s]kip <pkg> to unskip, [a]ll to approve all, or [q]uit."))
+				fmt.Fprintln(u.Out, u.color(ansiYellow, "All packages are currently skipped. Use [s]kip <pkg> to unskip, all to approve all, or [q]uit."))
 				continue
 			}
 			return Decision{Proceed: true, Approved: approved, Skipped: sk}, nil
@@ -345,16 +358,34 @@ func (u *UI) Prompt(items []AuditItem) (Decision, error) {
 		case "q", "quit", "n", "no":
 			return Decision{Proceed: false}, nil
 
+		case "a", "analysis":
+			if len(parts) == 1 {
+				u.RenderFindings(items)
+				continue
+			}
+			var selected []AuditItem
+			for _, target := range parts[1:] {
+				it, ok := resolvePackage(target, items, byName)
+				if !ok {
+					fmt.Fprintf(u.Out, "Unknown package %q.\n", target)
+					continue
+				}
+				selected = append(selected, it)
+			}
+			if len(selected) > 0 {
+				u.RenderFindings(selected)
+			}
+
 		case "i", "inspect":
 			if arg == "" {
 				if len(items) == 1 {
 					arg = items[0].PackageName
 				} else {
-					fmt.Fprintln(u.Out, "Usage: i <package>")
+					fmt.Fprintln(u.Out, "Usage: i <package|number>")
 					continue
 				}
 			}
-			it, ok := byName[arg]
+			it, ok := resolvePackage(arg, items, byName)
 			if !ok {
 				fmt.Fprintf(u.Out, "Unknown package %q.\n", arg)
 				continue
@@ -362,28 +393,36 @@ func (u *UI) Prompt(items []AuditItem) (Decision, error) {
 			u.RenderInspect(it)
 
 		case "s", "skip":
-			if arg == "" {
+			targets := parts[1:]
+			if len(targets) == 0 {
 				if len(items) == 1 {
-					arg = items[0].PackageName
+					targets = []string{items[0].PackageName}
 				} else {
-					fmt.Fprintln(u.Out, "Usage: s <package>")
+					fmt.Fprintln(u.Out, "Usage: s <package|number>")
 					continue
 				}
 			}
-			if _, ok := byName[arg]; !ok {
-				fmt.Fprintf(u.Out, "Unknown package %q.\n", arg)
-				continue
+			changed := false
+			for _, target := range targets {
+				it, ok := resolvePackage(target, items, byName)
+				if !ok {
+					fmt.Fprintf(u.Out, "Unknown package %q.\n", target)
+					continue
+				}
+				if skipped[it.PackageName] {
+					delete(skipped, it.PackageName)
+					fmt.Fprintf(u.Out, "Marked %s to INSTALL.\n", it.PackageName)
+				} else {
+					skipped[it.PackageName] = true
+					fmt.Fprintf(u.Out, "Marked %s as SKIPPED.\n", it.PackageName)
+				}
+				changed = true
 			}
-			if skipped[arg] {
-				delete(skipped, arg)
-				fmt.Fprintf(u.Out, "Marked %s to INSTALL.\n", arg)
-			} else {
-				skipped[arg] = true
-				fmt.Fprintf(u.Out, "Marked %s as SKIPPED.\n", arg)
+			if changed {
+				u.RenderTable(items, skipped)
 			}
-			u.RenderTable(items, skipped)
 
-		case "a", "all":
+		case "all":
 			var dangerous []string
 			for _, it := range items {
 				if it.Verdict == VerdictDangerous {
@@ -414,7 +453,11 @@ func (u *UI) Prompt(items []AuditItem) (Decision, error) {
 			u.RenderTable(items, skipped)
 
 		default:
-			fmt.Fprintf(u.Out, "Unknown action %q. Valid actions: [p]roceed, [i]nspect <pkg>, [s]kip <pkg>, [a]ll, [q]uit.\n", verb)
+			if u.Verbose {
+				fmt.Fprintf(u.Out, "Unknown action %q. Valid actions: [p]roceed, [i]nspect <pkg>, [s]kip <pkg>, all, [q]uit.\n", verb)
+			} else {
+				fmt.Fprintf(u.Out, "Unknown action %q. Valid actions: [p]roceed, [a]nalysis <pkg>, [i]nspect <pkg>, [s]kip <pkg>, all, [q]uit.\n", verb)
+			}
 		}
 	}
 }
@@ -425,8 +468,23 @@ func (u *UI) printPromptLine(items []AuditItem, skipped map[string]bool) {
 	if skipCount > 0 {
 		proceedLabel = fmt.Sprintf("[p]roceed (skip %d)", skipCount)
 	}
-	fmt.Fprintf(u.Out, "%s %s, [i]nspect <pkg>, [s]kip <pkg>, [a]ll, [q]uit > ",
+	if u.Verbose {
+		fmt.Fprintf(u.Out, "%s %s, [i]nspect <pkg>, [s]kip <pkg>, all, [q]uit > ",
+			u.color(ansiBold, "Action:"), proceedLabel)
+		return
+	}
+	fmt.Fprintf(u.Out, "%s %s, [a]nalysis <pkg>, [i]nspect <pkg>, [s]kip <pkg>, all, [q]uit > ",
 		u.color(ansiBold, "Action:"), proceedLabel)
+}
+
+func resolvePackage(arg string, items []AuditItem, byName map[string]AuditItem) (AuditItem, bool) {
+	if it, ok := byName[arg]; ok {
+		return it, true
+	}
+	if idx, err := strconv.Atoi(arg); err == nil && idx >= 1 && idx <= len(items) {
+		return items[idx-1], true
+	}
+	return AuditItem{}, false
 }
 
 func partitionPackages(items []AuditItem, skipped map[string]bool) (approved, sk []string) {

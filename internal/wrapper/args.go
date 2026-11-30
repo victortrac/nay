@@ -51,6 +51,7 @@ type Command struct {
 	// nay override flags
 	ForceAudit bool
 	NoAudit    bool
+	Verbose    bool
 	Model      string
 	Backend    string
 
@@ -139,6 +140,8 @@ func ParseArgs(args []string) (*Command, error) {
 			cmd.ForceAudit = true
 		case arg == "--no-audit":
 			cmd.NoAudit = true
+		case arg == "-v" || arg == "--verbose":
+			cmd.Verbose = true
 		case arg == "--model":
 			if i+1 >= len(args) {
 				return nil, fmt.Errorf("--model requires a value")

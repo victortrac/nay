@@ -117,6 +117,7 @@ nay doctor
 
 | Flag | Description |
 | :--- | :--- |
+| `-v`, `--verbose` | Show static and LLM analysis output by default |
 | `--force-audit` | Bypass the commit-SHA audit cache and re-audit fresh |
 | `--no-audit` | Escape hatch: skip auditing and pass directly through to `yay`/`paru` |
 | `--model <name>` | Override the configured LLM model for a single run |

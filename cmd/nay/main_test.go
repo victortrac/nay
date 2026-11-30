@@ -162,10 +162,13 @@ func TestApp_AuditDryRunAndCaching(t *testing.T) {
 	if !strings.Contains(out.String(), "SAFE") {
 		t.Errorf("expected SAFE in output:\n%s", out.String())
 	}
+	if strings.Contains(out.String(), "Looks clean.") {
+		t.Errorf("expected analysis hidden by default without -v/--verbose:\n%s", out.String())
+	}
 
-	// Second run: cache hit, does NOT call LLM.
+	// Verbose run: cache hit, shows analysis output.
 	out.Reset()
-	code = a.run(context.Background(), []string{"audit", "ripgrep-git"})
+	code = a.run(context.Background(), []string{"-v", "audit", "ripgrep-git"})
 	if code != 0 {
 		t.Fatalf("second audit exit = %d, stderr=%s", code, errOut.String())
 	}
@@ -174,6 +177,9 @@ func TestApp_AuditDryRunAndCaching(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "SAFE (cached)") {
 		t.Errorf("expected SAFE (cached) in output:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "Looks clean.") {
+		t.Errorf("expected analysis shown with -v:\n%s", out.String())
 	}
 
 	// Third run with --force-audit: bypasses cache and calls LLM again.
