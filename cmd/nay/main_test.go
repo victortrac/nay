@@ -367,3 +367,53 @@ func TestApp_InstallStripsAURPrefixAndDropsSkippedTarget(t *testing.T) {
 		t.Errorf("backend args = %v, want %v", interactiveCalls[0].args, wantArgs)
 	}
 }
+
+func TestApp_UpgradeAllowsSkippingOnlyAURPackage(t *testing.T) {
+	rpc := &stubRPC{
+		pkgs: []aur.PackageInfo{
+			{Name: "davinci-resolve", PackageBase: "davinci-resolve", Version: "21.2-1", NumVotes: 500, Maintainer: "alice"},
+		},
+	}
+	syncer := &stubSyncer{
+		snaps: map[string]*aur.RepoSnapshot{
+			"davinci-resolve": {
+				PackageBase: "davinci-resolve",
+				CommitSHA:   "20e5b7b",
+				Files:       []aur.RepoFile{{Path: "PKGBUILD", Content: "pkgname=davinci-resolve\nsha256sums=('abc')\n"}},
+			},
+		},
+	}
+	llmClient := &stubLLM{
+		verdict: map[string]*llm.AuditResponse{
+			"davinci-resolve": {Verdict: llm.VerdictSafe, Summary: "Clean."},
+		},
+	}
+	runner := &stubRunner{
+		repoPkgs:   map[string]bool{},
+		pendingAUR: "davinci-resolve 21.1-1 -> 21.2-1\n",
+	}
+
+	a, out, errOut := newTestApp(t, "s 1\np\n", rpc, syncer, llmClient, runner)
+
+	code := a.run(context.Background(), nil)
+	if code != 0 {
+		t.Fatalf("upgrade exit = %d, stderr=%s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), ":: Skipping all AUR packages (davinci-resolve); proceeding with official repo packages via yay...") {
+		t.Errorf("expected transition message in output:\n%s", out.String())
+	}
+
+	var interactiveCalls []recordedCall
+	for _, c := range runner.calls {
+		if c.interactive {
+			interactiveCalls = append(interactiveCalls, c)
+		}
+	}
+	if len(interactiveCalls) != 1 {
+		t.Fatalf("interactive calls = %d, want 1", len(interactiveCalls))
+	}
+	wantArgs := []string{"-Syu", "--answerdiff", "None", "--ignore", "davinci-resolve"}
+	if !reflect.DeepEqual(interactiveCalls[0].args, wantArgs) {
+		t.Errorf("backend args = %v, want %v", interactiveCalls[0].args, wantArgs)
+	}
+}

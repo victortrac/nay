@@ -22,7 +22,7 @@ import (
 	"github.com/victortrac/nay/internal/wrapper"
 )
 
-var version = "0.1.0"
+var version = "0.1.1"
 
 // aurRPC abstracts aur.RPCClient for testing.
 type aurRPC interface {
@@ -266,7 +266,8 @@ func (a *app) runInstall(ctx context.Context, cfg *config.Config, backend *wrapp
 		return code
 	}
 
-	return a.auditAndInstall(ctx, cfg, backend, cmd, pkgs)
+	hasRepoTargets := len(aurTargets) < len(cmd.Targets)
+	return a.auditAndInstall(ctx, cfg, backend, cmd, pkgs, hasRepoTargets)
 }
 
 func (a *app) runUpgrade(ctx context.Context, cfg *config.Config, backend *wrapper.Backend, cmd *wrapper.Command) int {
@@ -319,10 +320,10 @@ func (a *app) runUpgrade(ctx context.Context, cfg *config.Config, backend *wrapp
 		return code
 	}
 
-	return a.auditAndInstall(ctx, cfg, backend, cmd, pkgs)
+	return a.auditAndInstall(ctx, cfg, backend, cmd, pkgs, true)
 }
 
-func (a *app) auditAndInstall(ctx context.Context, cfg *config.Config, backend *wrapper.Backend, cmd *wrapper.Command, pkgs []aur.PackageInfo) int {
+func (a *app) auditAndInstall(ctx context.Context, cfg *config.Config, backend *wrapper.Backend, cmd *wrapper.Command, pkgs []aur.PackageInfo, allowSkipAll bool) int {
 	items, err := a.auditPackages(ctx, cfg, pkgs, cmd.ForceAudit)
 	if err != nil {
 		fmt.Fprintf(a.errOut, "nay: %v\n", err)
@@ -331,6 +332,7 @@ func (a *app) auditAndInstall(ctx context.Context, cfg *config.Config, backend *
 
 	u := ui.New(a.in, a.out)
 	u.Verbose = cmd.Verbose
+	u.AllowSkipAll = allowSkipAll
 
 	if canAutoApprove(cfg.AutoApproveSafe, items) {
 		u.RenderTable(items, nil)
@@ -354,6 +356,11 @@ func (a *app) auditAndInstall(ctx context.Context, cfg *config.Config, backend *
 	if !dec.Proceed {
 		fmt.Fprintln(a.out, ":: Aborted.")
 		return 1
+	}
+
+	if len(dec.Approved) == 0 && len(dec.Skipped) > 0 {
+		fmt.Fprintf(a.out, ":: Skipping all AUR packages (%s); proceeding with official repo packages via %s...\n",
+			strings.Join(dec.Skipped, ", "), backend.Name)
 	}
 
 	code, err := backend.InstallApproved(ctx, cmd.BackendArgs, dec.Skipped)

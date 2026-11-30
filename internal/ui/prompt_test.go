@@ -316,3 +316,58 @@ func TestUI_EOFQuitsCleanly(t *testing.T) {
 		t.Fatal("expected Proceed=false on EOF")
 	}
 }
+
+func TestUI_SkipAllPackagesBehavior(t *testing.T) {
+	single := []AuditItem{
+		{
+			PackageName: "davinci-resolve",
+			Version:     "21.2-1",
+			CommitSHA:   "20e5b7b",
+			Verdict:     VerdictSafe,
+		},
+	}
+
+	t.Run("blocked when AllowSkipAll is false", func(t *testing.T) {
+		var out bytes.Buffer
+		u := &UI{
+			In:           strings.NewReader("s 1\np\nq\n"),
+			Out:          &out,
+			NoColor:      true,
+			AllowSkipAll: false,
+		}
+		dec, err := u.Prompt(single)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if dec.Proceed {
+			t.Fatal("expected Proceed=false when AllowSkipAll=false and all packages skipped")
+		}
+		if !strings.Contains(out.String(), "All packages are currently skipped") {
+			t.Errorf("expected all-skipped warning, got:\n%s", out.String())
+		}
+	})
+
+	t.Run("allowed when AllowSkipAll is true", func(t *testing.T) {
+		var out bytes.Buffer
+		u := &UI{
+			In:           strings.NewReader("s 1\np\n"),
+			Out:          &out,
+			NoColor:      true,
+			AllowSkipAll: true,
+		}
+		dec, err := u.Prompt(single)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !dec.Proceed {
+			t.Fatal("expected Proceed=true when AllowSkipAll=true")
+		}
+		if len(dec.Approved) != 0 {
+			t.Errorf("Approved = %v, want empty", dec.Approved)
+		}
+		wantSkipped := []string{"davinci-resolve"}
+		if !reflect.DeepEqual(dec.Skipped, wantSkipped) {
+			t.Errorf("Skipped = %v, want %v", dec.Skipped, wantSkipped)
+		}
+	})
+}

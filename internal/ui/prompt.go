@@ -60,10 +60,11 @@ type Decision struct {
 
 // UI renders audit results and handles interactive user prompts.
 type UI struct {
-	In      io.Reader
-	Out     io.Writer
-	NoColor bool
-	Verbose bool
+	In           io.Reader
+	Out          io.Writer
+	NoColor      bool
+	Verbose      bool
+	AllowSkipAll bool // Allow proceeding even when all audited AUR packages are skipped
 }
 
 // New creates a UI reading from in and writing to out, respecting NO_COLOR.
@@ -349,7 +350,7 @@ func (u *UI) Prompt(items []AuditItem) (Decision, error) {
 		switch verb {
 		case "p", "proceed":
 			approved, sk := partitionPackages(items, skipped)
-			if len(approved) == 0 {
+			if len(approved) == 0 && !u.AllowSkipAll {
 				fmt.Fprintln(u.Out, u.color(ansiYellow, "All packages are currently skipped. Use [s]kip <pkg> to unskip, all to approve all, or [q]uit."))
 				continue
 			}
