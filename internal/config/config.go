@@ -75,7 +75,7 @@ timeout_seconds = 60
 
 # Example: Google Gemini
 # provider = "gemini"
-# model = "gemini-2.5-flash" # or "gemini-2.5-pro", "gemini-4-hydrogen"
+# model = "gemini-2.5-flash" # or "gemini-2.5-pro", "gemini-4-helium"
 # api_key_env = "GEMINI_API_KEY"
 `
 }
