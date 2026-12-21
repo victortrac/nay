@@ -210,7 +210,7 @@ func (a *app) runAuditOnly(ctx context.Context, cfg *config.Config, backend *wra
 		return 1
 	}
 
-	items, err := a.auditPackages(ctx, cfg, pkgs, cmd.ForceAudit)
+	items, err := a.auditPackages(ctx, cfg, a.openCache(), pkgs, cmd.ForceAudit)
 	if err != nil {
 		fmt.Fprintf(a.errOut, "nay: %v\n", err)
 		return 1
@@ -324,23 +324,49 @@ func (a *app) runUpgrade(ctx context.Context, cfg *config.Config, backend *wrapp
 }
 
 func (a *app) auditAndInstall(ctx context.Context, cfg *config.Config, backend *wrapper.Backend, cmd *wrapper.Command, pkgs []aur.PackageInfo, allowSkipAll bool) int {
-	items, err := a.auditPackages(ctx, cfg, pkgs, cmd.ForceAudit)
+	store := a.openCache()
+	items, err := a.auditPackages(ctx, cfg, store, pkgs, cmd.ForceAudit)
 	if err != nil {
 		fmt.Fprintf(a.errOut, "nay: %v\n", err)
 		return 1
+	}
+
+	preSkipped := make(map[string]bool)
+	var preSkippedNames []string
+	var preApprovedNames []string
+	for i := range items {
+		if store != nil && store.IsSkipped(items[i].PackageName, items[i].Version) {
+			items[i].Skipped = true
+			preSkipped[items[i].PackageName] = true
+			preSkippedNames = append(preSkippedNames, items[i].PackageName)
+		} else {
+			preApprovedNames = append(preApprovedNames, items[i].PackageName)
+		}
 	}
 
 	u := ui.New(a.in, a.out)
 	u.Verbose = cmd.Verbose
 	u.AllowSkipAll = allowSkipAll
 
-	if canAutoApprove(cfg.AutoApproveSafe, items) {
-		u.RenderTable(items, nil)
+	if canAutoApprove(cfg.AutoApproveSafe, items) && (len(preApprovedNames) > 0 || allowSkipAll) {
+		u.RenderTable(items, preSkipped)
 		if u.Verbose {
 			u.RenderFindings(items)
 		}
-		fmt.Fprintln(a.out, ":: All packages SAFE with no static warnings — auto-approving.")
-		code, err := backend.InstallApproved(ctx, cmd.BackendArgs, nil)
+		if len(preApprovedNames) == 0 && len(preSkippedNames) > 0 {
+			fmt.Fprintf(a.out, ":: Skipping all AUR packages (%s); proceeding with official repo packages via %s...\n",
+				strings.Join(preSkippedNames, ", "), backend.Name)
+		} else if len(preSkippedNames) > 0 {
+			fmt.Fprintf(a.out, ":: All packages SAFE with no static warnings — auto-approving (preserving %d skipped).\n", len(preSkippedNames))
+		} else {
+			fmt.Fprintln(a.out, ":: All packages SAFE with no static warnings — auto-approving.")
+		}
+		if store != nil {
+			if err := store.UpdateSkipped(nil, preApprovedNames); err != nil {
+				a.logErrf("nay: warning: failed to save skipped packages: %v\n", err)
+			}
+		}
+		code, err := backend.InstallApproved(ctx, cmd.BackendArgs, preSkippedNames)
 		if err != nil {
 			fmt.Fprintf(a.errOut, "nay: failed to run %s: %v\n", backend.Name, err)
 			return 1
@@ -358,6 +384,22 @@ func (a *app) auditAndInstall(ctx context.Context, cfg *config.Config, backend *
 		return 1
 	}
 
+	if store != nil {
+		verByPkg := make(map[string]string, len(items))
+		for _, it := range items {
+			verByPkg[it.PackageName] = it.Version
+		}
+		skippedVersions := make(map[string]string, len(dec.Skipped))
+		for _, pkg := range dec.Skipped {
+			if v := verByPkg[pkg]; v != "" {
+				skippedVersions[pkg] = v
+			}
+		}
+		if err := store.UpdateSkipped(skippedVersions, dec.Approved); err != nil {
+			a.logErrf("nay: warning: failed to save skipped packages: %v\n", err)
+		}
+	}
+
 	if len(dec.Approved) == 0 && len(dec.Skipped) > 0 {
 		fmt.Fprintf(a.out, ":: Skipping all AUR packages (%s); proceeding with official repo packages via %s...\n",
 			strings.Join(dec.Skipped, ", "), backend.Name)
@@ -371,6 +413,15 @@ func (a *app) auditAndInstall(ctx context.Context, cfg *config.Config, backend *
 	return code
 }
 
+func (a *app) openCache() *cache.Store {
+	store, err := cache.Open(a.cachePath)
+	if err != nil {
+		fmt.Fprintf(a.errOut, "nay: warning: failed to open audit cache %s: %v\n", a.cachePath, err)
+		return nil
+	}
+	return store
+}
+
 func (a *app) newLLMClient(cfg *config.Config) (llm.Client, error) {
 	return a.llmFactory(llm.ProviderConfig{
 		Provider:       cfg.LLM.Provider,
@@ -381,16 +432,10 @@ func (a *app) newLLMClient(cfg *config.Config) (llm.Client, error) {
 	})
 }
 
-func (a *app) auditPackages(ctx context.Context, cfg *config.Config, pkgs []aur.PackageInfo, forceAudit bool) ([]ui.AuditItem, error) {
+func (a *app) auditPackages(ctx context.Context, cfg *config.Config, store *cache.Store, pkgs []aur.PackageInfo, forceAudit bool) ([]ui.AuditItem, error) {
 	client, err := a.newLLMClient(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize LLM client: %w", err)
-	}
-
-	store, err := cache.Open(a.cachePath)
-	if err != nil {
-		fmt.Fprintf(a.errOut, "nay: warning: failed to open audit cache %s: %v\n", a.cachePath, err)
-		store = nil
 	}
 
 	fmt.Fprintf(a.out, ":: Auditing %d AUR package(s) with %s...\n", len(pkgs), cfg.LLM.Model)

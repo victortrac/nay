@@ -42,6 +42,7 @@ type AuditItem struct {
 	CommitSHA   string
 	Verdict     Verdict
 	Cached      bool
+	Skipped     bool
 	Summary     string
 	Findings    []string
 	Reasoning   string
@@ -315,7 +316,7 @@ func (u *UI) Prompt(items []AuditItem) (Decision, error) {
 	skipped := make(map[string]bool)
 	for _, it := range items {
 		byName[it.PackageName] = it
-		if it.Verdict == VerdictDangerous {
+		if it.Verdict == VerdictDangerous || it.Skipped {
 			skipped[it.PackageName] = true
 		}
 	}

@@ -148,3 +148,63 @@ func TestConcurrentAccess(t *testing.T) {
 		}
 	}
 }
+
+func TestSkippedVersionsPersistence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audits.json")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+
+	if s.IsSkipped("davinci-resolve", "21.2-1") {
+		t.Fatal("expected IsSkipped=false on empty store")
+	}
+	if s.IsSkipped("", "21.2-1") || s.IsSkipped("davinci-resolve", "") {
+		t.Fatal("expected IsSkipped=false for empty pkg or version")
+	}
+
+	if err := s.UpdateSkipped(map[string]string{
+		"davinci-resolve": "21.2-1",
+		"other-pkg":       "1.0-1",
+		"empty-ver":       "",
+	}, nil); err != nil {
+		t.Fatalf("UpdateSkipped failed: %v", err)
+	}
+
+	if !s.IsSkipped("davinci-resolve", "21.2-1") {
+		t.Fatal("expected davinci-resolve 21.2-1 to be skipped")
+	}
+	if s.IsSkipped("davinci-resolve", "21.3-1") {
+		t.Fatal("expected davinci-resolve 21.3-1 NOT to be skipped")
+	}
+	if s.IsSkipped("empty-ver", "") {
+		t.Fatal("expected empty version not to be stored")
+	}
+
+	// Re-open from disk and verify persistence.
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatalf("re-Open failed: %v", err)
+	}
+	if !s2.IsSkipped("davinci-resolve", "21.2-1") {
+		t.Fatal("expected davinci-resolve 21.2-1 to remain skipped after reload")
+	}
+	if !s2.IsSkipped("other-pkg", "1.0-1") {
+		t.Fatal("expected other-pkg 1.0-1 to remain skipped after reload")
+	}
+
+	// Approving davinci-resolve clears it while keeping unrelated skipped packages.
+	if err := s2.UpdateSkipped(nil, []string{"davinci-resolve"}); err != nil {
+		t.Fatalf("UpdateSkipped clear failed: %v", err)
+	}
+	s3, err := Open(path)
+	if err != nil {
+		t.Fatalf("third Open failed: %v", err)
+	}
+	if s3.IsSkipped("davinci-resolve", "21.2-1") {
+		t.Fatal("expected davinci-resolve to be cleared after approval")
+	}
+	if !s3.IsSkipped("other-pkg", "1.0-1") {
+		t.Fatal("expected unrelated skipped package other-pkg to be preserved")
+	}
+}

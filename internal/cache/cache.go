@@ -32,26 +32,29 @@ type entryKey struct {
 }
 
 type diskFormat struct {
-	Version     int               `json:"version"`
-	Entries     []Entry           `json:"entries"`
-	LastCommits map[string]string `json:"last_commits,omitempty"`
+	Version         int               `json:"version"`
+	Entries         []Entry           `json:"entries"`
+	LastCommits     map[string]string `json:"last_commits,omitempty"`
+	SkippedVersions map[string]string `json:"skipped_versions,omitempty"`
 }
 
 // Store is a thread-safe, JSON-backed audit cache persisted atomically to disk.
 type Store struct {
-	mu          sync.RWMutex
-	path        string
-	entries     map[entryKey]Entry
-	lastCommits map[string]string
+	mu              sync.RWMutex
+	path            string
+	entries         map[entryKey]Entry
+	lastCommits     map[string]string
+	skippedVersions map[string]string
 }
 
 // Open loads an existing audit cache from path or initializes a new empty store
 // if the file does not exist.
 func Open(path string) (*Store, error) {
 	s := &Store{
-		path:        path,
-		entries:     make(map[entryKey]Entry),
-		lastCommits: make(map[string]string),
+		path:            path,
+		entries:         make(map[entryKey]Entry),
+		lastCommits:     make(map[string]string),
+		skippedVersions: make(map[string]string),
 	}
 
 	data, err := os.ReadFile(path)
@@ -78,6 +81,9 @@ func Open(path string) (*Store, error) {
 	for pkg, sha := range df.LastCommits {
 		s.lastCommits[pkg] = sha
 	}
+	for pkg, ver := range df.SkippedVersions {
+		s.skippedVersions[pkg] = ver
+	}
 
 	return s, nil
 }
@@ -101,6 +107,44 @@ func (s *Store) LastCommit(pkg string) string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.lastCommits[pkg]
+}
+
+// IsSkipped reports whether pkg was previously skipped at the exact given version.
+func (s *Store) IsSkipped(pkg, version string) bool {
+	if pkg == "" || version == "" {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.skippedVersions[pkg] == version
+}
+
+// UpdateSkipped records skipped package versions, clears any previously skipped
+// entries for approved packages, and atomically persists the store if anything changed.
+func (s *Store) UpdateSkipped(skipped map[string]string, approved []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	changed := false
+	for pkg, ver := range skipped {
+		if pkg == "" || ver == "" {
+			continue
+		}
+		if s.skippedVersions[pkg] != ver {
+			s.skippedVersions[pkg] = ver
+			changed = true
+		}
+	}
+	for _, pkg := range approved {
+		if _, ok := s.skippedVersions[pkg]; ok {
+			delete(s.skippedVersions, pkg)
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return s.saveLocked()
 }
 
 // Put stores entry in memory, updates the last audited commit for entry.Package,
@@ -144,9 +188,10 @@ func (s *Store) saveLocked() error {
 	})
 
 	df := diskFormat{
-		Version:     1,
-		Entries:     entries,
-		LastCommits: s.lastCommits,
+		Version:         1,
+		Entries:         entries,
+		LastCommits:     s.lastCommits,
+		SkippedVersions: s.skippedVersions,
 	}
 
 	data, err := json.MarshalIndent(df, "", "  ")

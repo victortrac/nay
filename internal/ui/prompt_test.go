@@ -371,3 +371,68 @@ func TestUI_SkipAllPackagesBehavior(t *testing.T) {
 		}
 	})
 }
+
+func TestUI_PreSkippedItemStartsSkippedAndCanBeUnskipped(t *testing.T) {
+	items := []AuditItem{
+		{
+			PackageName: "davinci-resolve",
+			Version:     "21.2-1",
+			CommitSHA:   "20e5b7b",
+			Verdict:     VerdictSafe,
+			Skipped:     true,
+		},
+		{
+			PackageName: "ripgrep-git",
+			Version:     "14.1.1-1",
+			CommitSHA:   "a8c1f2e",
+			Verdict:     VerdictSafe,
+		},
+	}
+
+	t.Run("preserved on immediate proceed", func(t *testing.T) {
+		var out bytes.Buffer
+		u := &UI{
+			In:      strings.NewReader("p\n"),
+			Out:     &out,
+			NoColor: true,
+		}
+		dec, err := u.Prompt(items)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !dec.Proceed {
+			t.Fatal("expected Proceed=true")
+		}
+		if !reflect.DeepEqual(dec.Approved, []string{"ripgrep-git"}) {
+			t.Errorf("Approved = %v, want [ripgrep-git]", dec.Approved)
+		}
+		if !reflect.DeepEqual(dec.Skipped, []string{"davinci-resolve"}) {
+			t.Errorf("Skipped = %v, want [davinci-resolve]", dec.Skipped)
+		}
+		if !strings.Contains(out.String(), "SAFE [SKIP]") {
+			t.Errorf("expected SAFE [SKIP] in table output:\n%s", out.String())
+		}
+	})
+
+	t.Run("can be unskipped by user", func(t *testing.T) {
+		var out bytes.Buffer
+		u := &UI{
+			In:      strings.NewReader("s 1\np\n"),
+			Out:     &out,
+			NoColor: true,
+		}
+		dec, err := u.Prompt(items)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !dec.Proceed {
+			t.Fatal("expected Proceed=true")
+		}
+		if !reflect.DeepEqual(dec.Approved, []string{"davinci-resolve", "ripgrep-git"}) {
+			t.Errorf("Approved = %v, want [davinci-resolve ripgrep-git]", dec.Approved)
+		}
+		if len(dec.Skipped) != 0 {
+			t.Errorf("Skipped = %v, want empty", dec.Skipped)
+		}
+	})
+}

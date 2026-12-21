@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/victortrac/nay/internal/aur"
+	"github.com/victortrac/nay/internal/cache"
 	"github.com/victortrac/nay/internal/config"
 	"github.com/victortrac/nay/internal/llm"
 	"github.com/victortrac/nay/internal/ui"
@@ -415,5 +417,214 @@ func TestApp_UpgradeAllowsSkippingOnlyAURPackage(t *testing.T) {
 	wantArgs := []string{"-Syu", "--answerdiff", "None", "--ignore", "davinci-resolve"}
 	if !reflect.DeepEqual(interactiveCalls[0].args, wantArgs) {
 		t.Errorf("backend args = %v, want %v", interactiveCalls[0].args, wantArgs)
+	}
+}
+
+func TestApp_SkippedPackagesPreservedForExactSameVersion(t *testing.T) {
+	rpc := &stubRPC{
+		pkgs: []aur.PackageInfo{
+			{Name: "davinci-resolve", PackageBase: "davinci-resolve", Version: "21.2-1", NumVotes: 500, Maintainer: "alice"},
+			{Name: "other-pkg", PackageBase: "other-pkg", Version: "1.0-1", NumVotes: 100, Maintainer: "bob"},
+		},
+	}
+	syncer := &stubSyncer{
+		snaps: map[string]*aur.RepoSnapshot{
+			"davinci-resolve": {
+				PackageBase: "davinci-resolve",
+				CommitSHA:   "20e5b7b",
+				Files:       []aur.RepoFile{{Path: "PKGBUILD", Content: "pkgname=davinci-resolve\nsha256sums=('abc')\n"}},
+			},
+			"other-pkg": {
+				PackageBase: "other-pkg",
+				CommitSHA:   "1111111",
+				Files:       []aur.RepoFile{{Path: "PKGBUILD", Content: "pkgname=other-pkg\nsha256sums=('def')\n"}},
+			},
+		},
+	}
+	llmClient := &stubLLM{}
+	runner := &stubRunner{
+		repoPkgs:   map[string]bool{},
+		pendingAUR: "davinci-resolve 21.1-1 -> 21.2-1\nother-pkg 0.9-1 -> 1.0-1\n",
+	}
+
+	a, out, errOut := newTestApp(t, "s 1\np\n", rpc, syncer, llmClient, runner)
+
+	// Run 1: user skips davinci-resolve 21.2-1 and proceeds.
+	if code := a.run(context.Background(), []string{"-Syu"}); code != 0 {
+		t.Fatalf("run 1 exit = %d, stderr=%s", code, errOut.String())
+	}
+
+	// Run 2: exact same version 21.2-1, user immediately hits proceed.
+	out.Reset()
+	runner.calls = nil
+	a.in = strings.NewReader("p\n")
+	if code := a.run(context.Background(), []string{"-Syu"}); code != 0 {
+		t.Fatalf("run 2 exit = %d, stderr=%s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "SAFE (cached) [SKIP]") {
+		t.Errorf("expected davinci-resolve to be pre-marked [SKIP] on run 2:\n%s", out.String())
+	}
+	var interactiveCalls []recordedCall
+	for _, c := range runner.calls {
+		if c.interactive {
+			interactiveCalls = append(interactiveCalls, c)
+		}
+	}
+	if len(interactiveCalls) != 1 {
+		t.Fatalf("run 2 interactive calls = %d, want 1", len(interactiveCalls))
+	}
+	wantRun2 := []string{"-Syu", "--answerdiff", "None", "--ignore", "davinci-resolve"}
+	if !reflect.DeepEqual(interactiveCalls[0].args, wantRun2) {
+		t.Errorf("run 2 backend args = %v, want %v", interactiveCalls[0].args, wantRun2)
+	}
+
+	// Run 3: davinci-resolve bumps to 21.3-1; skip should NOT be preserved.
+	rpc.pkgs[0].Version = "21.3-1"
+	syncer.snaps["davinci-resolve"].CommitSHA = "30e5b7c"
+	out.Reset()
+	runner.calls = nil
+	a.in = strings.NewReader("p\n")
+	if code := a.run(context.Background(), []string{"-Syu"}); code != 0 {
+		t.Fatalf("run 3 exit = %d, stderr=%s", code, errOut.String())
+	}
+	interactiveCalls = nil
+	for _, c := range runner.calls {
+		if c.interactive {
+			interactiveCalls = append(interactiveCalls, c)
+		}
+	}
+	if len(interactiveCalls) != 1 {
+		t.Fatalf("run 3 interactive calls = %d, want 1", len(interactiveCalls))
+	}
+	wantRun3 := []string{"-Syu", "--answerdiff", "None"}
+	if !reflect.DeepEqual(interactiveCalls[0].args, wantRun3) {
+		t.Errorf("run 3 backend args = %v, want %v", interactiveCalls[0].args, wantRun3)
+	}
+}
+
+func TestApp_SkippedPackageClearedWhenUnskippedAndNotSavedOnAbort(t *testing.T) {
+	rpc := &stubRPC{
+		pkgs: []aur.PackageInfo{
+			{Name: "davinci-resolve", PackageBase: "davinci-resolve", Version: "21.2-1", NumVotes: 500, Maintainer: "alice"},
+		},
+	}
+	syncer := &stubSyncer{
+		snaps: map[string]*aur.RepoSnapshot{
+			"davinci-resolve": {
+				PackageBase: "davinci-resolve",
+				CommitSHA:   "20e5b7b",
+				Files:       []aur.RepoFile{{Path: "PKGBUILD", Content: "pkgname=davinci-resolve\nsha256sums=('abc')\n"}},
+			},
+		},
+	}
+	llmClient := &stubLLM{}
+	runner := &stubRunner{
+		repoPkgs:   map[string]bool{},
+		pendingAUR: "davinci-resolve 21.1-1 -> 21.2-1\n",
+	}
+
+	// Abort after marking skipped should NOT persist the skip.
+	a, _, errOut := newTestApp(t, "s 1\nq\n", rpc, syncer, llmClient, runner)
+	if code := a.run(context.Background(), []string{"-Syu"}); code == 0 {
+		t.Fatalf("expected non-zero exit on abort, got 0")
+	}
+
+	// Next run: immediate proceed should install (not skipped).
+	runner.calls = nil
+	a.in = strings.NewReader("p\n")
+	if code := a.run(context.Background(), []string{"-Syu"}); code != 0 {
+		t.Fatalf("run after abort exit = %d, stderr=%s", code, errOut.String())
+	}
+	var interactiveCalls []recordedCall
+	for _, c := range runner.calls {
+		if c.interactive {
+			interactiveCalls = append(interactiveCalls, c)
+		}
+	}
+	wantNoIgnore := []string{"-Syu", "--answerdiff", "None"}
+	if len(interactiveCalls) != 1 || !reflect.DeepEqual(interactiveCalls[0].args, wantNoIgnore) {
+		t.Errorf("args after abort = %+v, want %v", interactiveCalls, wantNoIgnore)
+	}
+
+	// Now skip and proceed, then unskip and proceed, then verify skip is cleared.
+	a.in = strings.NewReader("s 1\np\n")
+	if code := a.run(context.Background(), []string{"-Syu"}); code != 0 {
+		t.Fatalf("skip run exit = %d, stderr=%s", code, errOut.String())
+	}
+	a.in = strings.NewReader("s 1\np\n")
+	if code := a.run(context.Background(), []string{"-Syu"}); code != 0 {
+		t.Fatalf("unskip run exit = %d, stderr=%s", code, errOut.String())
+	}
+
+	runner.calls = nil
+	a.in = strings.NewReader("p\n")
+	if code := a.run(context.Background(), []string{"-Syu"}); code != 0 {
+		t.Fatalf("post-unskip run exit = %d, stderr=%s", code, errOut.String())
+	}
+	interactiveCalls = nil
+	for _, c := range runner.calls {
+		if c.interactive {
+			interactiveCalls = append(interactiveCalls, c)
+		}
+	}
+	if len(interactiveCalls) != 1 || !reflect.DeepEqual(interactiveCalls[0].args, wantNoIgnore) {
+		t.Errorf("args after unskip = %+v, want %v", interactiveCalls, wantNoIgnore)
+	}
+}
+
+func TestApp_AutoApproveSafePreservesSkippedPackage(t *testing.T) {
+	rpc := &stubRPC{
+		pkgs: []aur.PackageInfo{
+			{Name: "davinci-resolve", PackageBase: "davinci-resolve", Version: "21.2-1", NumVotes: 500, Maintainer: "alice"},
+			{Name: "other-pkg", PackageBase: "other-pkg", Version: "1.0-1", NumVotes: 100, Maintainer: "bob"},
+		},
+	}
+	syncer := &stubSyncer{
+		snaps: map[string]*aur.RepoSnapshot{
+			"davinci-resolve": {
+				PackageBase: "davinci-resolve",
+				CommitSHA:   "20e5b7b",
+				Files:       []aur.RepoFile{{Path: "PKGBUILD", Content: "pkgname=davinci-resolve\nsha256sums=('abc')\n"}},
+			},
+			"other-pkg": {
+				PackageBase: "other-pkg",
+				CommitSHA:   "1111111",
+				Files:       []aur.RepoFile{{Path: "PKGBUILD", Content: "pkgname=other-pkg\nsha256sums=('def')\n"}},
+			},
+		},
+	}
+	llmClient := &stubLLM{}
+	runner := &stubRunner{
+		repoPkgs:   map[string]bool{},
+		pendingAUR: "davinci-resolve 21.1-1 -> 21.2-1\nother-pkg 0.9-1 -> 1.0-1\n",
+	}
+
+	a, out, errOut := newTestApp(t, "", rpc, syncer, llmClient, runner)
+	if err := os.WriteFile(a.cfgPath, []byte("auto_approve_safe = true\n"), 0o644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	store, err := cache.Open(a.cachePath)
+	if err != nil {
+		t.Fatalf("open cache: %v", err)
+	}
+	if err := store.UpdateSkipped(map[string]string{"davinci-resolve": "21.2-1"}, nil); err != nil {
+		t.Fatalf("seed skipped: %v", err)
+	}
+
+	if code := a.run(context.Background(), []string{"-Syu"}); code != 0 {
+		t.Fatalf("auto-approve exit = %d, stderr=%s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "SAFE [SKIP]") {
+		t.Errorf("expected SAFE [SKIP] in auto-approve table:\n%s", out.String())
+	}
+	var interactiveCalls []recordedCall
+	for _, c := range runner.calls {
+		if c.interactive {
+			interactiveCalls = append(interactiveCalls, c)
+		}
+	}
+	wantArgs := []string{"-Syu", "--answerdiff", "None", "--ignore", "davinci-resolve"}
+	if len(interactiveCalls) != 1 || !reflect.DeepEqual(interactiveCalls[0].args, wantArgs) {
+		t.Errorf("auto-approve backend args = %+v, want %v", interactiveCalls, wantArgs)
 	}
 }
